@@ -2048,7 +2048,7 @@ export default function AdminDashboard() {
           else { const err = await res.json().catch(() => ({})); alert(`Error al actualizar: ${err.detail || res.status}`); }
         } catch(e) { alert('Error de conexión al guardar la contraseña'); }
       }} />;
-      case 'Staff': return (userRole === 'gerente' || userRole === 'administracion') ? <StaffModule staff={staff} onEdit={(s: any) => { setSelectedItem({...s, password: ''}); setShowStaffPassword(false); setIsEditMode(true); setModalType('staff'); setIsModalOpen(true); }} onDelete={(id: any) => { showConfirm("¿Eliminar empleado?", "¿Estás seguro de que deseas eliminar este empleado?", async () => { const res = await fetch(`${API_URL}/admin/staff/${id}`, {method:'DELETE'}); if(res.ok) refreshData(); }); }} onAddClick={() => { setSelectedItem({name:'', username:'', role:'Entrenador', shift:'Mañana', password:'1234'}); setShowStaffPassword(false); setIsEditMode(false); setModalType('staff'); setIsModalOpen(true); }} /> : <NoAccess />;
+      case 'Staff': return (userRole === 'gerente' || userRole === 'administracion') ? <StaffModule API_URL={API_URL} staff={staff} onEdit={(s: any) => { setSelectedItem({...s, password: ''}); setShowStaffPassword(false); setIsEditMode(true); setModalType('staff'); setIsModalOpen(true); }} onDelete={(id: any) => { showConfirm("¿Eliminar empleado?", "¿Estás seguro de que deseas eliminar este empleado?", async () => { const res = await fetch(`${API_URL}/admin/staff/${id}`, {method:'DELETE'}); if(res.ok) refreshData(); }); }} onAddClick={() => { setSelectedItem({name:'', username:'', role:'Entrenador', shift:'Mañana', password:'1234'}); setShowStaffPassword(false); setIsEditMode(false); setModalType('staff'); setIsModalOpen(true); }} /> : <NoAccess />;
       case 'Sistema': return (loggedUser?.id === 0 || loggedUser?.username?.toLowerCase() === 'master') ? <SystemModule API_URL={API_URL} licenseInfo={licenseInfo} onRenewLicense={async () => {
         showConfirm("Confirmar Renovación", "¿Desea marcar la licencia como AL DIA para el mes en curso?", async () => {
           try {
@@ -4457,18 +4457,291 @@ function PlansModule({ plans, onEdit, onDelete, onAddClick, onToggleDefault }: a
   );
 }
 
-function StaffModule({ staff, onEdit, onDelete, onAddClick }: any) {
+function StaffModule({ staff, API_URL, onEdit, onDelete, onAddClick }: any) {
+  const [activeSubTab, setActiveSubTab] = useState<'personal' | 'bunker_bot'>('personal');
+
+  const defaultMessages = {
+    ACTIVO: "Hola soy BUNKER BOT de BUNKER GYM, como estas ? como van esos entrenamientos?",
+    POR_VENCER: "Hola soy BUNKER BOT de BUNKER GYM, como estas ? te hablaba para hacerte recordar que tu cuenta del gym esta POR VENCER no te olvides de renovar antes que sea tarde",
+    DEUDA: "Hola soy BUNKER BOT de BUNKER GYM, tu cuota mensual nos figura impaga, acercate por favor a nuestro personal y comenta tu situacion. Muchas gracias."
+  };
+
+  const [botMessages, setBotMessages] = useState(defaultMessages);
+  const [isSavingMessages, setIsSavingMessages] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState(false);
+
+  useEffect(() => {
+    if (API_URL) {
+      fetch(`${API_URL}/admin/configs/bot_messages`)
+        .then(r => r.json())
+        .then(data => {
+          if (data && data.value && typeof data.value === 'object' && Object.keys(data.value).length > 0) {
+            setBotMessages({
+              ACTIVO: data.value.ACTIVO || defaultMessages.ACTIVO,
+              POR_VENCER: data.value.POR_VENCER || defaultMessages.POR_VENCER,
+              DEUDA: data.value.DEUDA || defaultMessages.DEUDA
+            });
+          }
+        })
+        .catch(console.error);
+    }
+  }, [API_URL]);
+
+  const handleSaveBotMessages = async () => {
+    setIsSavingMessages(true);
+    setSaveSuccess(false);
+    try {
+      const res = await fetch(`${API_URL}/admin/configs/bot_messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: botMessages })
+      });
+      if (res.ok) {
+        setSaveSuccess(true);
+        setTimeout(() => setSaveSuccess(false), 3500);
+      } else {
+        alert("Error al guardar los mensajes de Bunker Bot");
+      }
+    } catch (err) {
+      console.error(err);
+      alert("Error de conexión al guardar los mensajes");
+    } finally {
+      setIsSavingMessages(false);
+    }
+  };
+
+  const handleResetDefaults = () => {
+    if (confirm("¿Restaurar los mensajes por defecto de Bunker Bot?")) {
+      setBotMessages(defaultMessages);
+    }
+  };
+
   return (
-    <div className="space-y-4">
-      <div className="flex justify-between items-center"><h3 className="font-black text-lg uppercase">Personal</h3><button onClick={onAddClick} className="bg-orange-500 px-4 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest">+ Nuevo</button></div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-         {staff.map((s: any) => (
-           <div key={s.id} className="p-6 bg-white dark:bg-white/5 rounded-3xl border border-gray-200 dark:border-white/5 group hover:border-orange-500/20 transition-all">
-             <div className="flex items-center gap-4 mb-6"><div className="w-12 h-12 bg-orange-500/10 rounded-2xl flex items-center justify-center text-orange-500 text-lg font-black group-hover:bg-orange-500 group-hover:text-black dark:text-white transition-all shadow-lg">{s.name[0]}</div><div><p className="font-black text-black dark:text-white text-[11px] uppercase mb-1 truncate w-24">{s.name}</p><p className="text-[8px] text-gray-500 dark:text-white/20 uppercase font-black tracking-widest">{s.role}</p></div></div>
-             <div className="flex gap-2"><button onClick={() => onEdit(s)} className="flex-1 py-2 bg-white dark:bg-white/5 rounded-xl text-[9px] font-black uppercase">Editar</button><button onClick={() => onDelete(s.id)} className="p-2 bg-red-500/10 text-red-500 rounded-xl"><Trash2 size={16}/></button></div>
-           </div>
-         ))}
+    <div className="space-y-5">
+      {/* Selector de Pestañas: Personal vs Bunker Bot */}
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+        <div className="flex items-center gap-2 bg-white dark:bg-white/5 p-1 rounded-2xl border border-gray-200 dark:border-white/10 shadow-sm">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('personal')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-[9px] font-black uppercase tracking-wider transition-all ${
+              activeSubTab === 'personal'
+                ? 'bg-orange-500 text-white shadow-md shadow-orange-500/20'
+                : 'text-gray-500 dark:text-white/40 hover:text-black dark:hover:text-white'
+            }`}
+          >
+            <Briefcase size={14} />
+            Equipo ({staff.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('bunker_bot')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-[9px] font-black uppercase tracking-wider transition-all ${
+              activeSubTab === 'bunker_bot'
+                ? 'bg-orange-500 text-white shadow-md shadow-orange-500/20'
+                : 'text-gray-500 dark:text-white/40 hover:text-black dark:hover:text-white'
+            }`}
+          >
+            <Smartphone size={14} />
+            Bunker Bot
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse ml-0.5" />
+          </button>
+        </div>
+
+        {activeSubTab === 'personal' && (
+          <button 
+            onClick={onAddClick} 
+            className="bg-orange-500 hover:bg-orange-600 px-4 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-widest text-white shadow-lg shadow-orange-500/20 transition-all hover:scale-[1.02]"
+          >
+            + Nuevo Empleado
+          </button>
+        )}
       </div>
+
+      {/* Sub-Pestaña 1: Personal */}
+      {activeSubTab === 'personal' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {staff.map((s: any) => (
+            <div key={s.id} className="p-6 bg-white dark:bg-white/5 rounded-3xl border border-gray-200 dark:border-white/5 group hover:border-orange-500/20 transition-all shadow-sm">
+              <div className="flex items-center gap-4 mb-6">
+                <div className="w-12 h-12 bg-orange-500/10 rounded-2xl flex items-center justify-center text-orange-500 text-lg font-black group-hover:bg-orange-500 group-hover:text-black dark:text-white transition-all shadow-lg">
+                  {s.name[0]}
+                </div>
+                <div>
+                  <p className="font-black text-black dark:text-white text-[11px] uppercase mb-1 truncate w-24">
+                    {s.name}
+                  </p>
+                  <p className="text-[8px] text-gray-500 dark:text-white/20 uppercase font-black tracking-widest">
+                    {s.role}
+                  </p>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button 
+                  onClick={() => onEdit(s)} 
+                  className="flex-1 py-2 bg-gray-100 dark:bg-white/5 hover:bg-orange-500 hover:text-white rounded-xl text-[9px] font-black uppercase transition-all"
+                >
+                  Editar
+                </button>
+                <button 
+                  onClick={() => onDelete(s.id)} 
+                  className="p-2 bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-white rounded-xl transition-all"
+                >
+                  <Trash2 size={16}/>
+                </button>
+              </div>
+            </div>
+          ))}
+          {staff.length === 0 && (
+            <div className="col-span-full p-8 text-center bg-white dark:bg-white/5 rounded-3xl border border-gray-200 dark:border-white/5">
+              <p className="text-gray-400 font-bold uppercase text-[9px]">No hay personal registrado</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Sub-Pestaña 2: Bunker Bot (Configuración de Mensajes) */}
+      {activeSubTab === 'bunker_bot' && (
+        <div className="space-y-4">
+          {/* Tarjeta de Información */}
+          <div className="bg-white dark:bg-white/5 p-5 rounded-2xl border border-gray-200 dark:border-white/5 shadow-sm space-y-2">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-emerald-500/10 rounded-xl text-emerald-400 border border-emerald-500/20">
+                <Smartphone size={18} />
+              </div>
+              <div>
+                <h4 className="text-xs font-black uppercase tracking-wider text-black dark:text-white">
+                  Bunker Bot · Plantillas de Mensajes por Estado
+                </h4>
+                <p className="text-[9px] text-gray-500 dark:text-white/40 font-bold">
+                  Personalizá los mensajes que Bunker Bot envía a los socios por WhatsApp según su estado (o de forma manual al pulsar el botón de WhatsApp en su ficha).
+                </p>
+              </div>
+            </div>
+            <div className="p-3 bg-gray-50 dark:bg-black/30 rounded-xl border border-gray-200 dark:border-white/5 flex flex-wrap items-center gap-2 text-[8px] font-black uppercase text-gray-500 dark:text-white/40">
+              <span className="text-orange-500">Variables dinámicas disponibles:</span>
+              <span className="px-2 py-0.5 bg-orange-500/10 text-orange-400 border border-orange-500/20 rounded-md font-mono">
+                {"{nombre}"}
+              </span>
+              <span>Inserta el nombre del socio</span>
+              <span className="text-gray-300 dark:text-white/10">|</span>
+              <span className="px-2 py-0.5 bg-orange-500/10 text-orange-400 border border-orange-500/20 rounded-md font-mono">
+                {"{vencimiento}"}
+              </span>
+              <span>Inserta la fecha de vencimiento (dd/mm/aaaa)</span>
+            </div>
+          </div>
+
+          {/* Grid de Mensajes por Estado */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* 1. ACTIVO / AL DIA */}
+            <div className="bg-white dark:bg-white/5 p-5 rounded-2xl border border-gray-200 dark:border-white/5 space-y-3 shadow-sm flex flex-col justify-between">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[8px] font-black uppercase">
+                    ● Activo / Al Día
+                  </span>
+                  <span className="text-[7px] text-gray-400 uppercase font-black">Entrenamientos</span>
+                </div>
+                <p className="text-[8px] text-gray-500 dark:text-white/40 font-bold">
+                  Enviado al estar al día o como saludo a sus entrenamientos:
+                </p>
+                <textarea
+                  rows={5}
+                  value={botMessages.ACTIVO}
+                  onChange={e => setBotMessages(prev => ({ ...prev, ACTIVO: e.target.value }))}
+                  className="w-full bg-gray-50 dark:bg-black/40 border border-gray-200 dark:border-white/10 rounded-xl p-3 text-[10px] text-black dark:text-white outline-none focus:border-emerald-500 resize-none font-medium leading-relaxed"
+                  placeholder="Escribí el mensaje para socios activos..."
+                />
+              </div>
+              <p className="text-[7px] text-gray-400 italic">
+                {'Ej: "Hola {nombre}, soy BUNKER BOT de BUNKER GYM, como van esos entrenamientos?"'}
+              </p>
+            </div>
+
+            {/* 2. POR VENCER */}
+            <div className="bg-white dark:bg-white/5 p-5 rounded-2xl border border-gray-200 dark:border-white/5 space-y-3 shadow-sm flex flex-col justify-between">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[8px] font-black uppercase">
+                    ▲ Por Vencer
+                  </span>
+                  <span className="text-[7px] text-gray-400 uppercase font-black">Recordatorio</span>
+                </div>
+                <p className="text-[8px] text-gray-500 dark:text-white/40 font-bold">
+                  Enviado días previos a que venza la cuota:
+                </p>
+                <textarea
+                  rows={5}
+                  value={botMessages.POR_VENCER}
+                  onChange={e => setBotMessages(prev => ({ ...prev, POR_VENCER: e.target.value }))}
+                  className="w-full bg-gray-50 dark:bg-black/40 border border-gray-200 dark:border-white/10 rounded-xl p-3 text-[10px] text-black dark:text-white outline-none focus:border-amber-500 resize-none font-medium leading-relaxed"
+                  placeholder="Escribí el mensaje de recordatorio..."
+                />
+              </div>
+              <p className="text-[7px] text-gray-400 italic">
+                {'Ej: "...te hablaba para hacerte recordar que tu cuenta está POR VENCER el {vencimiento}..."'}
+              </p>
+            </div>
+
+            {/* 3. DEUDA */}
+            <div className="bg-white dark:bg-white/5 p-5 rounded-2xl border border-gray-200 dark:border-white/5 space-y-3 shadow-sm flex flex-col justify-between">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="px-2.5 py-1 rounded-full bg-red-500/10 text-red-400 border border-red-500/20 text-[8px] font-black uppercase">
+                    ■ En Deuda
+                  </span>
+                  <span className="text-[7px] text-gray-400 uppercase font-black">Cobranza</span>
+                </div>
+                <p className="text-[8px] text-gray-500 dark:text-white/40 font-bold">
+                  Enviado cuando la cuota mensual ya se encuentra vencida e impaga:
+                </p>
+                <textarea
+                  rows={5}
+                  value={botMessages.DEUDA}
+                  onChange={e => setBotMessages(prev => ({ ...prev, DEUDA: e.target.value }))}
+                  className="w-full bg-gray-50 dark:bg-black/40 border border-gray-200 dark:border-white/10 rounded-xl p-3 text-[10px] text-black dark:text-white outline-none focus:border-red-500 resize-none font-medium leading-relaxed"
+                  placeholder="Escribí el mensaje de deuda..."
+                />
+              </div>
+              <p className="text-[7px] text-gray-400 italic">
+                Ej: "...tu cuota mensual nos figura impaga, acercate por favor a nuestro personal..."
+              </p>
+            </div>
+          </div>
+
+          {/* Barra de Acciones / Guardar */}
+          <div className="flex flex-col sm:flex-row justify-between items-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={handleResetDefaults}
+              className="text-[9px] font-black uppercase text-gray-400 hover:text-red-400 transition-colors py-2 px-3"
+            >
+              Restaurar Mensajes por Defecto
+            </button>
+
+            <div className="flex items-center gap-3">
+              {saveSuccess && (
+                <span className="text-[9px] font-black uppercase text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-xl flex items-center gap-1.5 animate-in fade-in">
+                  <CheckCircle size={13} /> ¡Mensajes guardados con éxito!
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveBotMessages}
+                disabled={isSavingMessages}
+                className="bg-orange-500 hover:bg-orange-600 disabled:opacity-50 px-6 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-widest text-white shadow-lg shadow-orange-500/20 transition-all hover:scale-[1.02] flex items-center gap-2"
+              >
+                {isSavingMessages ? (
+                  <>Guardando...</>
+                ) : (
+                  <>Guardar Mensajes</>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

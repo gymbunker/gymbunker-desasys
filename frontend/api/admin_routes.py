@@ -337,15 +337,40 @@ def update_member(member_id: int, member_data: schemas.MemberCreate, db: Session
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
 
-def get_whatsapp_status_message(status: str) -> str:
+def get_whatsapp_status_message(status: str, db: Session = None, member: models.Member = None) -> str:
     st = (status or "ACTIVO").upper().strip()
-    if st in ["ACTIVO", "AL DIA", "AL DÍA"]:
-        return "Hola soy BUNKER BOT de BUNKER GYM, como estas ? como van esos entrenamientos?"
-    elif st == "POR VENCER":
-        return "Hola soy BUNKER BOT de BUNKER GYM, como estas ? te hablaba para hacerte recordar que tu cuenta del gym esta POR VENCER no te olvides de renovar antes que sea tarde"
-    elif st == "DEUDA":
-        return "Hola soy BUNKER BOT de BUNKER GYM, tu plan está VENCIDO y figura en DEUDA, necesitamos que reestablezcas el pago, acercate a nuestro personal y comenta tu situacion"
-    return "Hola soy BUNKER BOT de BUNKER GYM, como estas ? Te contactamos desde BUNKER GYM."
+
+    custom_template = None
+    if db:
+        try:
+            cfg = db.query(models.SystemConfig).filter(models.SystemConfig.key == "bot_messages").first()
+            if cfg and isinstance(cfg.value, dict):
+                key = "ACTIVO" if st in ["ACTIVO", "AL DIA", "AL DÍA"] else ("POR_VENCER" if st == "POR VENCER" else ("DEUDA" if st == "DEUDA" else None))
+                if key and cfg.value.get(key):
+                    custom_template = str(cfg.value.get(key)).strip()
+        except Exception:
+            pass
+
+    if not custom_template:
+        if st in ["ACTIVO", "AL DIA", "AL DÍA"]:
+            custom_template = "Hola soy BUNKER BOT de BUNKER GYM, como estas ? como van esos entrenamientos?"
+        elif st == "POR VENCER":
+            custom_template = "Hola soy BUNKER BOT de BUNKER GYM, como estas ? te hablaba para hacerte recordar que tu cuenta del gym esta POR VENCER no te olvides de renovar antes que sea tarde"
+        elif st == "DEUDA":
+            custom_template = "Hola soy BUNKER BOT de BUNKER GYM, tu plan está VENCIDO y figura en DEUDA, necesitamos que reestablezcas el pago, acercate a nuestro personal y comenta tu situacion"
+        else:
+            custom_template = "Hola soy BUNKER BOT de BUNKER GYM, como estas ? Te contactamos desde BUNKER GYM."
+
+    if member and custom_template:
+        nombre = member.name or "Socio"
+        custom_template = custom_template.replace("{nombre}", nombre).replace("{name}", nombre).replace("{socio}", nombre)
+        if getattr(member, 'next_due_date', None):
+            due_str = member.next_due_date.strftime("%d/%m/%Y")
+            custom_template = custom_template.replace("{vencimiento}", due_str).replace("{fecha}", due_str)
+        else:
+            custom_template = custom_template.replace("{vencimiento}", "").replace("{fecha}", "")
+
+    return custom_template
 
 def dispatch_whatsapp_message(target_phone: str, message: str, sender_phone: str = None, pdf_base64: str = None, filename: str = None) -> bool:
     logger = logging.getLogger("whatsapp_sender")
@@ -862,7 +887,7 @@ def notify_member_status_change(member: models.Member, old_status: str, new_stat
     member.wellness_data = wellness
     flag_modified(member, "wellness_data")
 
-    message = get_whatsapp_status_message(st)
+    message = get_whatsapp_status_message(st, db=db, member=member)
     target_phone = (member.phone or os.getenv("VITE_WHATSAPP_PHONE") or os.getenv("WHATSAPP_PHONE") or "").strip()
     target_email = (member.email or "").strip()
     member_name = member.name or "Socio"
@@ -892,7 +917,7 @@ def get_member_whatsapp_message(member_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Socio no encontrado")
 
     status = (member.status or "ACTIVO").upper().strip()
-    message = get_whatsapp_status_message(status)
+    message = get_whatsapp_status_message(status, db=db, member=member)
 
     env_phone = (os.getenv("VITE_WHATSAPP_PHONE") or os.getenv("WHATSAPP_PHONE") or "").strip()
     target_phone = (member.phone or env_phone).strip()
@@ -930,7 +955,7 @@ def send_member_whatsapp(member_id: int, payload: dict = Body(default={}), db: S
         raise HTTPException(status_code=404, detail="Socio no encontrado")
 
     status = (member.status or "ACTIVO").upper().strip()
-    message = get_whatsapp_status_message(status)
+    message = get_whatsapp_status_message(status, db=db, member=member)
 
     sender_phone = ""
     if payload and isinstance(payload, dict):
@@ -1114,7 +1139,7 @@ def simulate_member_transition(member_id: int, payload: dict = Body(default={}),
         "old_status": old_status,
         "new_status": target_status,
         "notification_dispatched": sent,
-        "message": get_whatsapp_status_message(target_status)
+        "message": get_whatsapp_status_message(target_status, db=db, member=member)
     }
 
 @router.get("/members/{member_id}/checkins")
