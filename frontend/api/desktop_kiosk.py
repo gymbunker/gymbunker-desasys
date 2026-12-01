@@ -34,7 +34,7 @@ def compute_status(member) -> str:
     days_since = (today - member.joined_at).days
     if days_since >= 30:
         return "DEUDA"
-    elif days_since >= 23:
+    elif days_since >= 27:
         return "POR VENCER"
     return "ACTIVO"
 

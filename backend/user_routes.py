@@ -78,7 +78,7 @@ def login(credentials: schemas.UserLogin, db: Session = Depends(get_db)):
                 member.status = 'INACTIVO'
             elif days_until_due < 0:
                 member.status = 'DEUDA'
-            elif days_until_due <= 7:
+            elif days_until_due <= 3:
                 member.status = 'POR VENCER'
             else:
                 member.status = 'ACTIVO'
@@ -97,7 +97,7 @@ def login(credentials: schemas.UserLogin, db: Session = Depends(get_db)):
                 member.status = 'INACTIVO'
             elif days_since >= validity_days:
                 member.status = 'DEUDA'
-            elif days_since >= validity_days - 7:
+            elif days_since >= validity_days - 3:
                 member.status = 'POR VENCER'
             else:
                 member.status = 'ACTIVO'

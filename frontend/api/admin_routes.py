@@ -117,7 +117,7 @@ def get_all_members(db: Session = Depends(get_db)):
                         new_status = "INACTIVO"
                     elif days_until_due < 0:
                         new_status = "DEUDA"
-                    elif days_until_due <= 7:
+                    elif days_until_due <= 3:
                         new_status = "POR VENCER"
                     else:
                         new_status = "ACTIVO"
@@ -136,7 +136,7 @@ def get_all_members(db: Session = Depends(get_db)):
                         new_status = "INACTIVO"
                     elif days_since >= total_days:
                         new_status = "DEUDA"
-                    elif days_since >= total_days - 7:
+                    elif days_since >= total_days - 3:
                         new_status = "POR VENCER"
                     else:
                         new_status = "ACTIVO"
@@ -146,7 +146,8 @@ def get_all_members(db: Session = Depends(get_db)):
                 if m.status != new_status:
                     old_status = m.status
                     m.status = new_status
-                    notify_member_status_change(m, old_status, new_status, db)
+                    if new_status in ["POR VENCER", "DEUDA"]:
+                        notify_member_status_change(m, old_status, new_status, db)
                     updated = True
         if updated:
             db.commit()

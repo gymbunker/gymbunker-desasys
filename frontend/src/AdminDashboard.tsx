@@ -4669,7 +4669,7 @@ function StaffModule({ staff, API_URL, onEdit, onDelete, onAddClick }: any) {
                   <span className="text-[7px] text-gray-400 uppercase font-black">Recordatorio</span>
                 </div>
                 <p className="text-[8px] text-gray-500 dark:text-white/40 font-bold">
-                  Enviado días previos a que venza la cuota:
+                  Enviado 3 días previos a que venza la cuota:
                 </p>
                 <textarea
                   rows={5}

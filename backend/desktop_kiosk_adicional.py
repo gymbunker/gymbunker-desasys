@@ -31,7 +31,7 @@ def compute_status(member) -> str:
         days_until = (member.next_due_date.date() - today.date()).days
         if days_until < 0:
             return "DEUDA"
-        elif days_until <= 7:
+        elif days_until <= 3:
             return "POR VENCER"
         return "ACTIVO"
     if not member.joined_at:
@@ -47,7 +47,7 @@ def compute_status(member) -> str:
     
     if days_since >= total_days:
         return "DEUDA"
-    elif days_since >= (total_days - 7):
+    elif days_since >= (total_days - 3):
         return "POR VENCER"
     return "ACTIVO"
 

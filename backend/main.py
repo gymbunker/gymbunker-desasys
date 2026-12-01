@@ -96,7 +96,7 @@ def get_member(dni: str, db: Session = Depends(get_db)):
             days_until_due = (member.next_due_date.date() - now.date()).days
             if days_until_due < 0:
                 new_status = "DEUDA"
-            elif days_until_due <= 7:
+            elif days_until_due <= 3:
                 new_status = "POR VENCER"
             else:
                 new_status = "ACTIVO"
@@ -113,7 +113,7 @@ def get_member(dni: str, db: Session = Depends(get_db)):
             days_since = (now - member.joined_at).days
             if days_since >= validity_days:
                 new_status = "DEUDA"
-            elif days_since >= validity_days - 7:
+            elif days_since >= validity_days - 3:
                 new_status = "POR VENCER"
             else:
                 new_status = "ACTIVO"
