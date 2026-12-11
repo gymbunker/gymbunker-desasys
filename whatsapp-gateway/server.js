@@ -230,34 +230,46 @@ app.post('/send', authenticate, async (req, res) => {
       });
     }
 
-    // Resolve canonical JID with WhatsApp server to prevent "Esperando el mensaje"
+    // Resolve canonical JID with WhatsApp server (capped at 2.5s so media uploads never stall)
     let targetJid = `${cleanPhone}@s.whatsapp.net`;
     try {
-      const check1 = await sock.onWhatsApp(cleanPhone);
-      if (check1 && check1[0]?.exists) {
-        targetJid = check1[0].jid;
-      } else if (cleanPhone.startsWith('549')) {
-        const altPhone = '54' + cleanPhone.slice(3);
-        const check2 = await sock.onWhatsApp(altPhone);
-        if (check2 && check2[0]?.exists) {
-          targetJid = check2[0].jid;
+      const resolveJid = async () => {
+        const check1 = await sock.onWhatsApp(cleanPhone);
+        if (check1 && check1[0]?.exists) {
+          return check1[0].jid;
+        } else if (cleanPhone.startsWith('549')) {
+          const altPhone = '54' + cleanPhone.slice(3);
+          const check2 = await sock.onWhatsApp(altPhone);
+          if (check2 && check2[0]?.exists) {
+            return check2[0].jid;
+          }
+        } else if (cleanPhone.startsWith('54') && !cleanPhone.startsWith('549')) {
+          const altPhone = '549' + cleanPhone.slice(2);
+          const check3 = await sock.onWhatsApp(altPhone);
+          if (check3 && check3[0]?.exists) {
+            return check3[0].jid;
+          }
         }
-      } else if (cleanPhone.startsWith('54') && !cleanPhone.startsWith('549')) {
-        const altPhone = '549' + cleanPhone.slice(2);
-        const check3 = await sock.onWhatsApp(altPhone);
-        if (check3 && check3[0]?.exists) {
-          targetJid = check3[0].jid;
-        }
-      }
+        return targetJid;
+      };
+      targetJid = await Promise.race([
+        resolveJid(),
+        new Promise((resolve) => setTimeout(() => resolve(targetJid), 2500))
+      ]);
     } catch (checkErr) {
       console.warn('[WHATSAPP] onWhatsApp verification skipped:', checkErr.message);
     }
 
     let sent;
+    let pdfSent = false;
+    let pdfErrorMsg = null;
     if (pdfBase64) {
       try {
-        const cleanBase64 = String(pdfBase64).replace(/^data:application\/pdf;base64,/, '').replace(/^data:.*;base64,/, '');
+        const cleanBase64 = String(pdfBase64).replace(/^data:application\/pdf;base64,/, '').replace(/^data:.*;base64,/, '').trim();
         const docBuffer = Buffer.from(cleanBase64, 'base64');
+        if (!docBuffer.length) {
+          throw new Error('Buffer PDF vacío tras decodificar base64');
+        }
         console.log(`[WHATSAPP DISPATCH] Enviando documento PDF (${docBuffer.length} bytes) a: ${targetJid}...`);
         sent = await sock.sendMessage(targetJid, {
           document: docBuffer,
@@ -265,7 +277,9 @@ app.post('/send', authenticate, async (req, res) => {
           fileName: fileName,
           caption: String(message || '')
         });
+        pdfSent = true;
       } catch (pdfErr) {
+        pdfErrorMsg = pdfErr?.message || String(pdfErr);
         console.error('[WHATSAPP PDF ERROR] Falló envío de PDF adjunto, enviando como texto:', pdfErr);
         sent = await sock.sendMessage(targetJid, { text: String(message || '') });
       }
@@ -283,14 +297,16 @@ app.post('/send', authenticate, async (req, res) => {
       saveMessageCache();
     }
 
-    console.log(`[WHATSAPP SENT] Mensaje entregado con ID: ${sent.key.id}`);
+    console.log(`[WHATSAPP SENT] Mensaje entregado con ID: ${sent?.key?.id} (PDF: ${pdfSent})`);
 
     return res.json({
       success: true,
       status: 'sent',
-      messageId: sent.key.id,
+      messageId: sent?.key?.id,
       to: targetJid.replace('@s.whatsapp.net', ''),
-      has_pdf: !!pdfBase64,
+      has_pdf: pdfSent,
+      pdf_fallback: Boolean(pdfBase64 && !pdfSent),
+      pdf_error: pdfErrorMsg,
       timestamp: new Date().toISOString()
     });
   } catch (err) {

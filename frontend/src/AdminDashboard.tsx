@@ -1238,6 +1238,8 @@ export default function AdminDashboard() {
   const [memberCheckins, setMemberCheckins] = useState<any[]>([]);
   const [checkinStats, setCheckinStats] = useState<any>(null);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [receiptToast, setReceiptToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const [resendingReceiptIdx, setResendingReceiptIdx] = useState<number | null>(null);
   const [isSavingGenericModal, setIsSavingGenericModal] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [systemAnnouncement, setSystemAnnouncement] = useState<any>(null);
@@ -1805,6 +1807,41 @@ export default function AdminDashboard() {
     } catch (e) { console.error(e); }
   };
 
+  const showReceiptToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setReceiptToast({ message, type });
+    setTimeout(() => setReceiptToast(null), 6000);
+  };
+
+  const sendPaymentReceiptNotification = async (
+    memberObj: any,
+    payload: { amount: number; method: string; staff_name: string; plan: string; date: string; pdf_base64: string }
+  ) => {
+    try {
+      const receiptRes = await fetch(`${API_URL}/admin/members/${memberObj.id}/send_payment_receipt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await receiptRes.json().catch(() => ({}));
+      if (!receiptRes.ok) {
+        showReceiptToast(`No se pudo enviar el comprobante por WhatsApp: ${data.detail || `Error HTTP ${receiptRes.status}`}`, 'error');
+        return;
+      }
+      if (data.whatsapp_sent) {
+        showReceiptToast(
+          `Comprobante PDF enviado por WhatsApp a ${memberObj.name}${data.email_sent ? ' y por Correo' : ''}`,
+          'success'
+        );
+      } else {
+        const motivo = data.whatsapp_error || (!memberObj.phone ? 'El socio no tiene teléfono registrado' : 'Pasarela WhatsApp desconectada');
+        showReceiptToast(`Pago cobrado, pero no salió el comprobante por WhatsApp: ${motivo}`, 'error');
+      }
+    } catch (err) {
+      console.warn('[AUTO-RECEIPT] Error enviando comprobante en segundo plano:', err);
+      showReceiptToast('Pago cobrado, pero falló la conexión al enviar el comprobante por WhatsApp.', 'error');
+    }
+  };
+
   const handlePayment = async (
     amount: number,
     method: string,
@@ -1814,6 +1851,7 @@ export default function AdminDashboard() {
     fixedBillingDay?: number
   ) => {
     try {
+      const memberSnapshot = { ...selectedItem };
       const staffName = loggedUser?.name || 'Administración';
       const processedBy = encodeURIComponent(staffName);
       const bDateParam = billingDate ? `&billing_date=${encodeURIComponent(billingDate)}` : '';
@@ -1821,28 +1859,27 @@ export default function AdminDashboard() {
       const keepParam = `&keep_billing_day=${keepBillingDay ? 'true' : 'false'}`;
       const fixedParam = fixedBillingDay ? `&fixed_billing_day=${fixedBillingDay}` : '';
 
-      const res = await fetch(`${API_URL}/admin/payments?member_id=${selectedItem.id}&amount=${amount}&method=${method}&processed_by=${processedBy}${bDateParam}${nextDueParam}${keepParam}${fixedParam}`, {
+      const res = await fetch(`${API_URL}/admin/payments?member_id=${memberSnapshot.id}&amount=${amount}&method=${method}&processed_by=${processedBy}${bDateParam}${nextDueParam}${keepParam}${fixedParam}`, {
         method: 'POST'
       });
       if (res.ok) {
-        const pdfBase64 = await generatePaymentPDF(selectedItem, amount, method, staffName, billingDate, nextDueDate);
+        const pdfBase64 = await generatePaymentPDF(memberSnapshot, amount, method, staffName, billingDate, nextDueDate, true);
         setIsPaymentModalOpen(false);
-        await refreshData();
 
-        // Enviar comprobante automáticamente por Correo (con PDF adjunto y diseño institucional) y WhatsApp en segundo plano
-        const contractedPlansStr = [selectedItem.membership_type || 'Musculación', ...(selectedItem.additional_plans || [])].join(' + ');
-        fetch(`${API_URL}/admin/members/${selectedItem.id}/send_payment_receipt`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            amount: amount,
-            method: method,
-            staff_name: staffName,
-            plan: contractedPlansStr,
-            date: (billingDate ? new Date(billingDate + 'T00:00:00').toLocaleDateString('es-AR') : new Date().toLocaleDateString('es-AR')) + ' ' + new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }),
-            pdf_base64: pdfBase64 || ''
-          })
-        }).catch(err => console.warn('[AUTO-RECEIPT] Error enviando comprobante en segundo plano:', err));
+        const contractedPlansStr = [memberSnapshot.membership_type || 'Musculación', ...(memberSnapshot.additional_plans || [])].join(' + ');
+        const receiptDate = (billingDate ? new Date(billingDate + 'T00:00:00').toLocaleDateString('es-AR') : new Date().toLocaleDateString('es-AR')) + ' ' + new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+
+        // Enviar comprobante inmediatamente en paralelo sin esperar a refreshData() y reportar resultado en pantalla
+        sendPaymentReceiptNotification(memberSnapshot, {
+          amount,
+          method,
+          staff_name: staffName,
+          plan: contractedPlansStr,
+          date: receiptDate,
+          pdf_base64: pdfBase64 || ''
+        });
+
+        await refreshData();
       } else {
         const err = await res.json().catch(() => ({}));
         alert(err.detail || "Error al procesar el pago");
@@ -1854,26 +1891,49 @@ export default function AdminDashboard() {
     }
   };
 
-  const generatePaymentPDF = async (member: any, amount: number, method: string, staffName: string, customDate?: string, nextDueDate?: string): Promise<string> => {
+  const generatePaymentPDF = async (member: any, amount: number, method: string, staffName: string, customDate?: string, nextDueDate?: string, shouldDownload: boolean = true): Promise<string> => {
     const doc = new jsPDF({ compress: true });
 
-    const loadImage = (src: string) => new Promise<HTMLImageElement>((resolve, reject) => {
+    const loadCompactLogoDataUrl = (src: string) => new Promise<string | null>((resolve) => {
       const img = new Image();
+      const timer = setTimeout(() => resolve(null), 2500);
+      img.onload = () => {
+        clearTimeout(timer);
+        try {
+          const canvas = document.createElement('canvas');
+          const maxDim = 180;
+          const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+          canvas.width = Math.max(1, Math.round((img.width || maxDim) * scale));
+          canvas.height = Math.max(1, Math.round((img.height || maxDim) * scale));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/png'));
+            return;
+          }
+        } catch {}
+        resolve(null);
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        resolve(null);
+      };
       img.src = src;
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error(`Failed to load ${src}`));
     });
 
-    try {
-      const bgImg = await loadImage('/bunker.png');
-      const gState = new (doc as any).GState({opacity: 0.08});
-      doc.setGState(gState);
-      // Dibujar marca de agua centrada
-      doc.addImage(bgImg, 'PNG', 45, 80, 120, 120, undefined, 'FAST');
-      // Restaurar opacidad
-      doc.setGState(new (doc as any).GState({opacity: 1.0}));
-    } catch (e) {
-      console.warn('No se pudo cargar la marca de agua', e);
+    const compactLogo = await loadCompactLogoDataUrl('/bunker.png');
+
+    if (compactLogo) {
+      try {
+        const gState = new (doc as any).GState({opacity: 0.08});
+        doc.setGState(gState);
+        // Dibujar marca de agua centrada reutilizando alias liviano
+        doc.addImage(compactLogo, 'PNG', 45, 80, 120, 120, 'bunker_logo', 'FAST');
+        // Restaurar opacidad
+        doc.setGState(new (doc as any).GState({opacity: 1.0}));
+      } catch (e) {
+        console.warn('No se pudo cargar la marca de agua', e);
+      }
     }
 
     doc.setFontSize(22);
@@ -1887,18 +1947,18 @@ export default function AdminDashboard() {
     doc.setFontSize(12);
     doc.text(`Fecha: ${customDate || new Date().toLocaleDateString('es-AR') + ' ' + new Date().toLocaleTimeString('es-AR')}`, 14, 45);
 
-    const contractedPlansStr = [member.membership_type || 'Musculación', ...(member.additional_plans || [])].join(' + ');
+    const contractedPlansStr = [member?.membership_type || 'Musculación', ...(member?.additional_plans || [])].join(' + ');
 
     autoTable(doc, {
       startY: 55,
       head: [['Detalle', 'Información']],
       body: [
-        ['Nombre Completo', member.name || '-'],
-        ['DNI', member.dni || '-'],
-        ['Correo Electrónico', member.email || '-'],
-        ['Número de Teléfono', member.phone || '-'],
+        ['Nombre Completo', member?.name || '-'],
+        ['DNI', member?.dni || '-'],
+        ['Correo Electrónico', member?.email || '-'],
+        ['Número de Teléfono', member?.phone || '-'],
         ['Planes Contratados', contractedPlansStr],
-        ['Monto Total Abonado', `$${amount.toLocaleString()}`],
+        ['Monto Total Abonado', `$${Number(amount || 0).toLocaleString()}`],
         ['Medio de Pago Utilizado', method || '-'],
         ['Usuario del Sistema', staffName || '-'],
         ...(nextDueDate ? [['Próximo Vencimiento', new Date(nextDueDate.includes('T') ? nextDueDate : `${nextDueDate}T00:00:00`).toLocaleDateString('es-AR')]] : [])
@@ -1930,11 +1990,12 @@ export default function AdminDashboard() {
     doc.text('---------------------------------------------------------', 105, finalY + 20, { align: 'center' });
     doc.text('Sello Institucional - Bunker Gym', 105, finalY + 26, { align: 'center' });
 
-    try {
-      const logo = await loadImage('/bunker.png');
-      doc.addImage(logo, 'PNG', 85, finalY + 35, 40, 40, undefined, 'FAST');
-    } catch (e) {
-      console.warn('No se pudo cargar el logo final', e);
+    if (compactLogo) {
+      try {
+        doc.addImage(compactLogo, 'PNG', 85, finalY + 35, 40, 40, 'bunker_logo', 'FAST');
+      } catch (e) {
+        console.warn('No se pudo cargar el logo final', e);
+      }
     }
 
     // Texto de validez sutil al pie
@@ -1943,15 +2004,24 @@ export default function AdminDashboard() {
     doc.text('ESTE COMPROBANTE ES VÁLIDO COMO CONSTANCIA DE PAGO', 105, finalY + 82, { align: 'center' });
     doc.setTextColor(0, 0, 0);
 
-    doc.save(`Comprobante_Pago_${member.name.replace(/\\s+/g, '_')}.pdf`);
-
+    let base64Out = '';
     try {
       const dataUri = doc.output('datauristring');
-      return dataUri.split(',')[1] || '';
+      base64Out = dataUri.split(',')[1] || '';
     } catch (e) {
       console.warn('No se pudo obtener base64 del PDF comprobante', e);
-      return '';
     }
+
+    if (shouldDownload) {
+      try {
+        const safeName = String(member?.name || 'Socio').trim().replace(/\s+/g, '_');
+        doc.save(`Comprobante_Pago_${safeName}.pdf`);
+      } catch (e) {
+        console.warn('No se pudo descargar el PDF en el navegador', e);
+      }
+    }
+
+    return base64Out;
   };
 
   const renderContent = () => {
@@ -2153,6 +2223,15 @@ export default function AdminDashboard() {
         </div>
       )}
 
+      {/* Toast de estado de comprobante WhatsApp */}
+      {receiptToast && (
+        <div className={`fixed bottom-6 right-6 z-[1200] px-5 py-3.5 rounded-2xl shadow-2xl backdrop-blur-xl border text-xs font-black flex items-center gap-3 max-w-md transition-all ${receiptToast.type === 'success' ? 'bg-[#0b1d14]/95 border-[#25D366]/40 text-[#25D366]' : 'bg-red-950/95 border-red-500/40 text-red-400'}`}>
+          <WhatsAppIcon size={16} className="shrink-0" />
+          <span>{receiptToast.message}</span>
+          <button onClick={() => setReceiptToast(null)} className="ml-2 opacity-60 hover:opacity-100"><X size={14} /></button>
+        </div>
+      )}
+
       {/* Portaled Modals (Centered in Viewport) */}
       {isModalOpen && modalType === 'member' && (
         <MemberModal 
@@ -2183,6 +2262,29 @@ export default function AdminDashboard() {
                                <div><p className="font-black text-black dark:text-white uppercase text-[9px]">{h.plan}</p><p className="text-[7px] text-gray-500 dark:text-white/20 font-black">{h.date} · {h.method}</p></div>
                                <div className="flex items-center gap-2">
                                    <p className="text-sm font-black text-green-500">${h.amount?.toLocaleString()}</p>
+                                   <button
+                                     disabled={resendingReceiptIdx === i}
+                                     onClick={async () => {
+                                       setResendingReceiptIdx(i);
+                                       try {
+                                         const pdfB64 = await generatePaymentPDF({ ...selectedItem, membership_type: h.plan, additional_plans: [] }, h.amount, h.method, h.processed_by || 'Historial', h.date, undefined, false);
+                                         await sendPaymentReceiptNotification(selectedItem, {
+                                           amount: h.amount,
+                                           method: h.method,
+                                           staff_name: h.processed_by || 'Administración',
+                                           plan: h.plan || selectedItem.membership_type || 'Musculación',
+                                           date: h.date,
+                                           pdf_base64: pdfB64 || ''
+                                         });
+                                       } finally {
+                                         setResendingReceiptIdx(null);
+                                       }
+                                     }}
+                                     className="p-1.5 bg-[#25D366]/15 hover:bg-[#25D366] text-[#25D366] hover:text-white rounded-lg transition-colors disabled:opacity-50"
+                                     title="Enviar comprobante PDF por WhatsApp"
+                                   >
+                                     {resendingReceiptIdx === i ? <div className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" /> : <WhatsAppIcon size={12} />}
+                                   </button>
                                    <button onClick={() => generatePaymentPDF({ ...selectedItem, membership_type: h.plan, additional_plans: [] }, h.amount, h.method, 'Historial', h.date)} className="p-1.5 bg-orange-500/20 hover:bg-orange-500 text-orange-500 hover:text-white rounded-lg transition-colors" title="Descargar Recibo">
                                      <Download size={12}/>
                                    </button>

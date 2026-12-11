@@ -10,6 +10,8 @@ import threading
 import json
 import urllib.request
 import urllib.parse
+import urllib.error
+import concurrent.futures
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -373,7 +375,7 @@ def get_whatsapp_status_message(status: str, db: Session = None, member: models.
 
     return custom_template
 
-def dispatch_whatsapp_message(target_phone: str, message: str, sender_phone: str = None, pdf_base64: str = None, filename: str = None) -> bool:
+def dispatch_whatsapp_message(target_phone: str, message: str, sender_phone: str = None, pdf_base64: str = None, filename: str = None, error_out: dict = None) -> bool:
     logger = logging.getLogger("whatsapp_sender")
     clean_digits = re.sub(r"\D", "", target_phone or "")
     if clean_digits.startswith("0"):
@@ -384,7 +386,10 @@ def dispatch_whatsapp_message(target_phone: str, message: str, sender_phone: str
         clean_digits = "549" + clean_digits[2:]
 
     if not clean_digits:
-        logger.warning("[WHATSAPP] Teléfono inválido o vacío para envío.")
+        msg = "Teléfono inválido o vacío para envío."
+        logger.warning(f"[WHATSAPP] {msg}")
+        if error_out is not None:
+            error_out["error"] = msg
         return False
 
     sender = sender_phone or os.getenv("VITE_WHATSAPP_PHONE") or os.getenv("WHATSAPP_PHONE") or ""
@@ -440,14 +445,32 @@ def dispatch_whatsapp_message(target_phone: str, message: str, sender_phone: str
                     headers["Authorization"] = f"Bearer {gateway_token}"
 
             req = urllib.request.Request(gateway_url, data=post_data, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=14) as resp:
+            req_timeout = 20 if pdf_base64 else 14
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                 logger.info(f"[WHATSAPP SENT via Gateway {resp.status}] To: {clean_digits} (PDF: {bool(pdf_base64)})")
                 return True
         else:
-            logger.warning("[WHATSAPP] Ni Meta API ni WHATSAPP_GATEWAY_URL configurados.")
+            msg = "Pasarela de WhatsApp no configurada."
+            logger.warning(f"[WHATSAPP] {msg}")
+            if error_out is not None:
+                error_out["error"] = msg
             return False
+    except urllib.error.HTTPError as he:
+        err_detail = f"HTTP {he.code}"
+        try:
+            raw_body = he.read().decode("utf-8", errors="ignore")
+            parsed = json.loads(raw_body)
+            err_detail = parsed.get("error") or parsed.get("detail") or err_detail
+        except Exception:
+            pass
+        logger.error(f"[WHATSAPP HTTP ERROR] Fallo al enviar a {clean_digits}: {err_detail}")
+        if error_out is not None:
+            error_out["error"] = err_detail
+        return False
     except Exception as e:
         logger.error(f"[WHATSAPP ERROR] Fallo al enviar a {clean_digits}: {e}")
+        if error_out is not None:
+            error_out["error"] = str(e)
         return False
 
 def get_email_status_details(status: str, member_name: str):
@@ -1050,22 +1073,31 @@ def send_payment_receipt(member_id: int, payload: dict = Body(default={}), db: S
         f"¡Muchas gracias por entrenar con nosotros! 💪🏋️"
     )
 
-    # 1. Despachar WhatsApp con el comprobante PDF adjunto
+    # Despachar WhatsApp y Correo en paralelo para evitar demoras secuenciales / timeouts en Vercel
     ws_success = False
-    if target_phone:
+    ws_error = None
+    email_success = False
+    email_error = None
+
+    if not target_phone:
+        ws_error = "El socio no tiene teléfono registrado."
+
+    def _send_wa():
+        err_info = {}
         try:
-            ws_success = dispatch_whatsapp_message(
+            ok = dispatch_whatsapp_message(
                 target_phone=target_phone,
                 message=ws_message,
                 pdf_base64=pdf_base64,
-                filename=receipt_filename
+                filename=receipt_filename,
+                error_out=err_info
             )
+            return ok, err_info.get("error")
         except Exception as e:
             logging.getLogger("whatsapp_sender").error(f"[RECEIPT WHATSAPP ERROR]: {e}")
+            return False, str(e)
 
-    # 3. Despachar Correo con COMPROBANTE OFICIAL DE PAGO y PDF adjunto
-    email_success = False
-    if target_email:
+    def _send_mail():
         receipt_data = {
             "amount": amount,
             "method": method,
@@ -1075,23 +1107,36 @@ def send_payment_receipt(member_id: int, payload: dict = Body(default={}), db: S
             "has_pdf": bool(pdf_base64)
         }
         try:
-            email_success = dispatch_payment_receipt_email(
+            ok = dispatch_payment_receipt_email(
                 target_email=target_email,
                 member_name=member_name,
                 member_dni=member_dni,
                 receipt_data=receipt_data,
                 pdf_base64=pdf_base64
             )
+            return ok, None if ok else "Error enviando correo SMTP"
         except Exception as e:
             logging.getLogger("email_sender").error(f"[RECEIPT EMAIL ERROR]: {e}")
+            return False, str(e)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        wa_future = executor.submit(_send_wa) if target_phone else None
+        mail_future = executor.submit(_send_mail) if target_email else None
+        if wa_future:
+            ws_success, ws_error = wa_future.result()
+        if mail_future:
+            email_success, email_error = mail_future.result()
 
     return {
-        "status": "sent",
+        "status": "sent" if (ws_success or email_success) else "failed",
         "member_id": member.id,
         "name": member_name,
         "amount": amount,
         "whatsapp_sent": bool(ws_success),
+        "whatsapp_error": ws_error if not ws_success else None,
+        "pdf_attached": bool(pdf_base64),
         "email_sent": bool(email_success),
+        "email_error": email_error if (target_email and not email_success) else None,
         "target_email": target_email or None,
         "target_phone": target_phone or None
     }
