@@ -4,13 +4,19 @@ const path = require('path');
 const fs = require('fs');
 const qrcode = require('qrcode');
 const pino = require('pino');
-const {
-  default: makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  Browsers
-} = require('@whiskeysockets/baileys');
+
+let baileysApi = null;
+let installedBaileysVersion = 'unknown';
+try {
+  installedBaileysVersion = require('@whiskeysockets/baileys/package.json').version || 'unknown';
+} catch (e) {}
+
+async function getBaileys() {
+  if (!baileysApi) {
+    baileysApi = await import('@whiskeysockets/baileys');
+  }
+  return baileysApi;
+}
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -65,20 +71,31 @@ async function startWhatsApp() {
   isConnecting = true;
 
   try {
+    const baileys = await getBaileys();
+    const makeWASocket = baileys.default || baileys.makeWASocket;
+    const {
+      useMultiFileAuthState,
+      DisconnectReason,
+      fetchLatestBaileysVersion,
+      Browsers
+    } = baileys;
+
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
+
+    console.log(`[WHATSAPP] Iniciando Baileys v${installedBaileysVersion} (WA Web ${version.join('.')})...`);
 
     sock = makeWASocket({
       version,
       auth: state,
-      logger: pino({ level: 'silent' }),
+      logger: pino({ level: 'warn' }),
       browser: Browsers.windows('Desktop'),
       syncFullHistory: false,
       getMessage: async (key) => {
-        if (messageStore.has(key.id)) {
+        if (key?.fromMe !== false && key?.id && messageStore.has(key.id)) {
           return messageStore.get(key.id);
         }
-        return { conversation: '' };
+        return undefined;
       }
     });
 
@@ -114,11 +131,11 @@ async function startWhatsApp() {
       if (connection === 'close') {
         isConnected = false;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
-        const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+        const shouldReconnect = statusCode !== DisconnectReason?.loggedOut;
 
         console.log(`[WHATSAPP] Conexión cerrada (Código: ${statusCode}). Reconectar: ${shouldReconnect}`);
 
-        if (statusCode === DisconnectReason.loggedOut) {
+        if (statusCode === DisconnectReason?.loggedOut) {
           console.log('[WHATSAPP] Sesión cerrada desde el celular. Limpiando credenciales para nuevo QR...');
           try {
             fs.rmSync(AUTH_DIR, { recursive: true, force: true });
@@ -182,7 +199,8 @@ app.get('/status', (req, res) => {
     connected: isConnected,
     phone: connectedUser?.id ? connectedUser.id.split(':')[0] : null,
     name: connectedUser?.name || null,
-    hasQR: !!currentQR
+    hasQR: !!currentQR,
+    baileysVersion: installedBaileysVersion
   });
 });
 
@@ -310,10 +328,11 @@ app.post('/send', authenticate, async (req, res) => {
       timestamp: new Date().toISOString()
     });
   } catch (err) {
-    console.error('[WHATSAPP SEND ERROR]:', err);
+    console.error('[WHATSAPP SEND ERROR]:', err?.stack || err);
     return res.status(500).json({
       success: false,
-      error: err.message || 'Error interno al enviar mensaje de WhatsApp'
+      error: err.message || 'Error interno al enviar mensaje de WhatsApp',
+      statusCode: err?.output?.statusCode || err?.data || null
     });
   }
 });

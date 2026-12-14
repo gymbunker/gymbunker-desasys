@@ -21,6 +21,12 @@ taskkill /F /IM ngrok.exe /T 2>nul
 for /f "tokens=5" %%a in ('netstat -aon ^| findstr :3001') do taskkill /F /PID %%a 2>nul
 timeout /t 1 >nul
 
+"%NODE_CMD%" -e "try{const v=require('./node_modules/@whiskeysockets/baileys/package.json').version;if(parseInt(v.split('.')[0],10)<7)process.exit(1)}catch(e){process.exit(1)}"
+if errorlevel 1 (
+  echo [INFO] Actualizando librerias de WhatsApp... aguarda un momento...
+  call npm install
+)
+
 echo [2/3] Iniciando servicio en segundo plano (sin ventanas molestas)...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%NODE_CMD%' -ArgumentList 'run.js' -WorkingDirectory '%~dp0' -WindowStyle Hidden"
 timeout /t 3 >nul

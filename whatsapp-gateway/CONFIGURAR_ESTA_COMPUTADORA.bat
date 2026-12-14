@@ -35,12 +35,10 @@ echo [OK] Node.js detectado correctamente:
 node -v
 echo.
 
-:: 2. Instalar dependencias si faltan
-if exist "node_modules\" goto node_modules_ok
-echo [INFO] Instalando librerias necesarias (npm install)...
+:: 2. Instalar o actualizar librerias si faltan o estan desactualizadas
+echo [INFO] Verificando/instalando librerias necesarias (npm install)...
 call npm install
 echo.
-:node_modules_ok
 
 :: 3. Configurar Authtoken de Ngrok directamente
 echo ==============================================================
